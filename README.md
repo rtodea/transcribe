@@ -23,3 +23,9 @@ If you want a different folder:
 ```bash
 python main.py --audio-directory audio
 ```
+
+## `ffmpeg` command to shorten an MP3 file
+
+```bash
+ffmpeg -i '.\tmp\Headhunters full shoot_1.mp3' -acodec copy -t 120 tmp\headhunter.mp3
+```
