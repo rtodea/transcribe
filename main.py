@@ -1,7 +1,9 @@
 import os
+os.environ["TRANSFORMERS_NO_TORCHVISION"] = "1"
+
 from transcribe.recognizer import create_pipeline, log_with_timestamp
 import transcribe.txt_writer as txt_writer
-import transcribe.docx_writer as docx_writer
+#import transcribe.docx_writer as docx_writer
 import argparse
 
 
@@ -42,8 +44,8 @@ def main():
 
         txt_filename = os.path.splitext(mp3)[0] + ".txt"
         txt_writer.write_to_file(result, txt_filename)
-        docx_filename = os.path.splitext(mp3)[0] + ".docx"
-        docx_writer.write_to_file(result, docx_filename)
+ #       docx_filename = os.path.splitext(mp3)[0] + ".docx"
+ #       docx_writer.write_to_file(result, docx_filename)
 
 
 if __name__ == "__main__":
