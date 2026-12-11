@@ -17,6 +17,7 @@ import argparse
 import gc
 import json
 import os
+import re
 import time
 from datetime import timedelta
 
@@ -28,6 +29,14 @@ def hms(seconds: float) -> str:
     return str(timedelta(seconds=int(seconds)))
 
 
+LINE = re.compile(r"(\d+:\d\d:\d\d) - (\d+:\d\d:\d\d) :  ?(.*)")
+
+
+def secs(hms_text: str) -> int:
+    h, m, s = (int(x) for x in hms_text.split(":"))
+    return h * 3600 + m * 60 + s
+
+
 def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
@@ -35,7 +44,8 @@ def log(msg: str) -> None:
 def free(model) -> None:
     del model
     gc.collect()
-    torch.cuda.empty_cache()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
 def lines_by_speaker(segments):
@@ -62,11 +72,25 @@ def main() -> None:
     ap.add_argument("--speakers", type=int, default=None, help="exact number of speakers, if known")
     ap.add_argument("--out", default=None)
     ap.add_argument("--batch-size", type=int, default=8)
+    ap.add_argument("--model", default="large-v3")
+    ap.add_argument("--asr-device", default=None,
+                    help="cuda or cpu (faster-whisper has no Apple GPU support). Default: cuda if present")
+    ap.add_argument("--compute-type", default=None,
+                    help="float16 on cuda, int8 on cpu by default")
+    ap.add_argument("--diar-device", default=None,
+                    help="cuda, mps or cpu for alignment and diarization. Default: cuda, else mps, else cpu")
+    ap.add_argument("--transcript", default=None,
+                    help="label the lines of an existing transcript in the house format "
+                         "(H:MM:SS - H:MM:SS :  text) instead of transcribing. One label per line")
     ap.add_argument("--aligned-json", default=None,
                     help="reuse the aligned result of an earlier run and skip the transcription")
     args = ap.parse_args()
 
-    device = "cuda"
+    has_cuda = torch.cuda.is_available()
+    has_mps = getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available()
+    asr_device = args.asr_device or ("cuda" if has_cuda else "cpu")
+    compute_type = args.compute_type or ("float16" if asr_device == "cuda" else "int8")
+    device = args.diar_device or ("cuda" if has_cuda else "mps" if has_mps else "cpu")
     out = args.out or os.path.splitext(args.audio)[0] + "-whisperx.txt"
     token = os.environ.get("HF_TOKEN")
     token_file = os.path.join(os.environ.get("HF_HOME", ".hf-home"), "token")
@@ -76,15 +100,24 @@ def main() -> None:
     t0 = time.time()
 
     audio = whisperx.load_audio(args.audio)
-    log(f"audio {len(audio) / 16000 / 60:.1f} min")
+    log(f"audio {len(audio) / 16000 / 60:.1f} min; asr {args.model} on {asr_device}/{compute_type}, "
+        f"align+diarize on {device}")
 
     cache = os.path.splitext(out)[0] + ".aligned.json"
-    if args.aligned_json:
+    if args.transcript:
+        segs = []
+        for raw in open(args.transcript, encoding="utf-8"):
+            m = LINE.match(raw.rstrip("\n"))
+            if m:
+                segs.append({"start": secs(m[1]), "end": max(secs(m[2]), secs(m[1]) + 1), "text": m[3]})
+        result = {"segments": segs}
+        log(f"read {len(segs)} lines of {args.transcript}; no transcription")
+    elif args.aligned_json:
         with open(args.aligned_json, encoding="utf-8") as f:
             result = json.load(f)
         log(f"loaded {args.aligned_json}")
     else:
-        model = whisperx.load_model("large-v3", device, compute_type="float16")
+        model = whisperx.load_model(args.model, asr_device, compute_type=compute_type)
         log("model loaded")
         result = model.transcribe(audio, batch_size=args.batch_size)
         language = result["language"]
@@ -102,7 +135,7 @@ def main() -> None:
     if token:
         from whisperx.diarize import DiarizationPipeline
 
-        diarizer = DiarizationPipeline(token=token, device=device)
+        diarizer = DiarizationPipeline(token=token, device=torch.device(device))
         kw = {"min_speakers": args.speakers, "max_speakers": args.speakers} if args.speakers else {}
         turns = diarizer(audio, **kw)
         result = whisperx.assign_word_speakers(turns, result)
